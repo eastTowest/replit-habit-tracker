@@ -100,7 +100,9 @@ export default function HabitCard({ habit }: HabitCardProps) {
                 </p>
               )}
               <p className="text-xs text-muted-foreground mt-1">
-                {habit.frequency.charAt(0).toUpperCase() + habit.frequency.slice(1)}
+                {habit.frequency === "custom" && habit.frequencyDays
+                  ? habit.frequencyDays.map(day => day.charAt(0).toUpperCase() + day.slice(1)).join(", ")
+                  : habit.frequency.charAt(0).toUpperCase() + habit.frequency.slice(1)}
               </p>
             </div>
           </div>

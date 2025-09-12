@@ -2,12 +2,14 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { X } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { insertHabitSchema } from "@shared/schema";
@@ -21,6 +23,7 @@ interface NewHabitModalProps {
 export default function NewHabitModal({ open, onOpenChange }: NewHabitModalProps) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const [selectedFrequency, setSelectedFrequency] = useState<string>("daily");
 
   const form = useForm<InsertHabit>({
     resolver: zodResolver(insertHabitSchema),
@@ -28,6 +31,7 @@ export default function NewHabitModal({ open, onOpenChange }: NewHabitModalProps
       name: "",
       description: "",
       frequency: "daily",
+      frequencyDays: [],
     },
   });
 
@@ -55,7 +59,13 @@ export default function NewHabitModal({ open, onOpenChange }: NewHabitModalProps
   });
 
   const onSubmit = (data: InsertHabit) => {
-    createMutation.mutate(data);
+    // Ensure proper data structure for frequency
+    const submitData: InsertHabit = {
+      ...data,
+      frequencyDays: data.frequency === "custom" ? data.frequencyDays : undefined,
+    };
+    
+    createMutation.mutate(submitData);
   };
 
   return (
@@ -106,6 +116,7 @@ export default function NewHabitModal({ open, onOpenChange }: NewHabitModalProps
                       placeholder="Add more details about your habit..."
                       rows={3}
                       {...field}
+                      value={field.value || ""}
                       data-testid="textarea-habit-description"
                     />
                   </FormControl>
@@ -120,7 +131,16 @@ export default function NewHabitModal({ open, onOpenChange }: NewHabitModalProps
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>Frequency</FormLabel>
-                  <Select onValueChange={field.onChange} defaultValue={field.value}>
+                  <Select 
+                    onValueChange={(value) => {
+                      field.onChange(value);
+                      setSelectedFrequency(value);
+                      if (value !== "custom") {
+                        form.setValue("frequencyDays", []);
+                      }
+                    }} 
+                    defaultValue={field.value}
+                  >
                     <FormControl>
                       <SelectTrigger data-testid="select-habit-frequency">
                         <SelectValue placeholder="Select frequency" />
@@ -129,13 +149,102 @@ export default function NewHabitModal({ open, onOpenChange }: NewHabitModalProps
                     <SelectContent>
                       <SelectItem value="daily">Daily</SelectItem>
                       <SelectItem value="weekly">Weekly</SelectItem>
-                      <SelectItem value="weekdays">Weekdays only</SelectItem>
+                      <SelectItem value="custom">Custom days</SelectItem>
                     </SelectContent>
                   </Select>
                   <FormMessage />
                 </FormItem>
               )}
             />
+
+            {/* Custom Days Selection */}
+            {selectedFrequency === "custom" && (
+              <FormField
+                control={form.control}
+                name="frequencyDays"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Select Days</FormLabel>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { value: "monday", label: "Monday" },
+                        { value: "tuesday", label: "Tuesday" },
+                        { value: "wednesday", label: "Wednesday" },
+                        { value: "thursday", label: "Thursday" },
+                        { value: "friday", label: "Friday" },
+                        { value: "saturday", label: "Saturday" },
+                        { value: "sunday", label: "Sunday" },
+                      ].map((day) => (
+                        <div key={day.value} className="flex items-center space-x-2">
+                          <Checkbox
+                            id={day.value}
+                            checked={field.value?.includes(day.value as any) || false}
+                            onCheckedChange={(checked) => {
+                              const currentDays = field.value || [];
+                              if (checked) {
+                                field.onChange([...currentDays, day.value]);
+                              } else {
+                                field.onChange(currentDays.filter((d) => d !== day.value));
+                              }
+                            }}
+                            data-testid={`checkbox-${day.value}`}
+                          />
+                          <label 
+                            htmlFor={day.value} 
+                            className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
+                          >
+                            {day.label}
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            )}
+
+            {/* Quick Presets */}
+            {selectedFrequency === "custom" && (
+              <div className="space-y-2">
+                <FormLabel className="text-sm text-muted-foreground">Quick presets:</FormLabel>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      form.setValue("frequencyDays", ["monday", "tuesday", "wednesday", "thursday", "friday"]);
+                    }}
+                    data-testid="button-preset-weekdays"
+                  >
+                    Weekdays
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      form.setValue("frequencyDays", ["saturday", "sunday"]);
+                    }}
+                    data-testid="button-preset-weekends"
+                  >
+                    Weekends
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      form.setValue("frequencyDays", ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]);
+                    }}
+                    data-testid="button-preset-all-days"
+                  >
+                    All Days
+                  </Button>
+                </div>
+              </div>
+            )}
 
             <div className="flex items-center space-x-3 pt-4">
               <Button 
