@@ -3,35 +3,53 @@ import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { insertHabitSchema, insertHabitCompletionSchema } from "@shared/schema";
 import { format, startOfWeek, endOfWeek } from "date-fns";
+import { setupAuth, isAuthenticated } from "./replitAuth";
 
 export async function registerRoutes(app: Express): Promise<Server> {
-  // Get all habits with stats
-  app.get("/api/habits", async (_req, res) => {
+  // Auth middleware - referenced from javascript_log_in_with_replit blueprint
+  await setupAuth(app);
+
+  // Auth routes - referenced from javascript_log_in_with_replit blueprint
+  app.get('/api/auth/user', isAuthenticated, async (req: any, res) => {
     try {
-      const habits = await storage.getHabitsWithStats();
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      res.json(user);
+    } catch (error) {
+      console.error("Error fetching user:", error);
+      res.status(500).json({ message: "Failed to fetch user" });
+    }
+  });
+  // Get all habits with stats - protected route
+  app.get("/api/habits", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const habits = await storage.getHabitsWithStats(userId);
       res.json(habits);
     } catch (error) {
       res.status(500).json({ message: "Failed to fetch habits" });
     }
   });
 
-  // Create a new habit
-  app.post("/api/habits", async (req, res) => {
+  // Create a new habit - protected route
+  app.post("/api/habits", isAuthenticated, async (req: any, res) => {
     try {
+      const userId = req.user.claims.sub;
       const validatedData = insertHabitSchema.parse(req.body);
-      const habit = await storage.createHabit(validatedData);
+      const habit = await storage.createHabit(validatedData, userId);
       res.status(201).json(habit);
     } catch (error) {
       res.status(400).json({ message: "Invalid habit data", error: error });
     }
   });
 
-  // Update a habit
-  app.patch("/api/habits/:id", async (req, res) => {
+  // Update a habit - protected route
+  app.patch("/api/habits/:id", isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const validatedData = insertHabitSchema.partial().parse(req.body);
-      const habit = await storage.updateHabit(id, validatedData);
+      const userId = req.user.claims.sub;
+      const validatedData = insertHabitSchema.parse(req.body);
+      const habit = await storage.updateHabit(id, validatedData, userId);
       
       if (!habit) {
         return res.status(404).json({ message: "Habit not found" });
@@ -43,11 +61,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Delete a habit
-  app.delete("/api/habits/:id", async (req, res) => {
+  // Delete a habit - protected route
+  app.delete("/api/habits/:id", isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const deleted = await storage.deleteHabit(id);
+      const userId = req.user.claims.sub;
+      const deleted = await storage.deleteHabit(id, userId);
       
       if (!deleted) {
         return res.status(404).json({ message: "Habit not found" });
@@ -59,14 +78,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Toggle habit completion for today
-  app.post("/api/habits/:id/toggle", async (req, res) => {
+  // Toggle habit completion for today - protected route
+  app.post("/api/habits/:id/toggle", isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
+      const userId = req.user.claims.sub;
       const today = format(new Date(), 'yyyy-MM-dd');
       
       // Get the habit to check if today is scheduled
-      const habit = await storage.getHabit(id);
+      const habit = await storage.getHabit(id, userId);
       if (!habit) {
         return res.status(404).json({ message: "Habit not found" });
       }
@@ -85,11 +105,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Handle weekly habits differently - check for any completion this week
       if (habit.frequency === "weekly") {
-        const weeklyCompletion = storage.hasWeeklyCompletion(id, todayDate);
+        const weeklyCompletion = await storage.hasWeeklyCompletion(id, todayDate, userId);
         
         if (weeklyCompletion.hasCompletion) {
           // Remove existing completion from this week
-          await storage.deleteHabitCompletion(id, weeklyCompletion.existingCompletion!.date);
+          await storage.deleteHabitCompletion(id, weeklyCompletion.existingCompletion!.date, userId);
           res.json({ 
             completed: false, 
             date: today, 
@@ -100,6 +120,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           // Add new completion for today
           const completion = await storage.createHabitCompletion({
             habitId: id,
+            userId: userId,
             completedAt: new Date(),
             date: today,
           });
@@ -107,16 +128,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       } else {
         // Handle daily and custom habits as before
-        const existingCompletion = await storage.getHabitCompletions(id, today, today);
+        const existingCompletion = await storage.getHabitCompletions(id, today, today, userId);
         
         if (existingCompletion.length > 0) {
           // Remove completion
-          await storage.deleteHabitCompletion(id, today);
+          await storage.deleteHabitCompletion(id, today, userId);
           res.json({ completed: false, date: today, scheduled: true });
         } else {
           // Add completion
           const completion = await storage.createHabitCompletion({
             habitId: id,
+            userId: userId,
             completedAt: new Date(),
             date: today,
           });
@@ -128,33 +150,36 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Get calendar data
-  app.get("/api/calendar/:year/:month", async (req, res) => {
+  // Get calendar data - protected route
+  app.get("/api/calendar/:year/:month", isAuthenticated, async (req: any, res) => {
     try {
       const year = parseInt(req.params.year);
       const month = parseInt(req.params.month);
+      const userId = req.user.claims.sub;
       
       if (isNaN(year) || isNaN(month) || month < 1 || month > 12) {
         return res.status(400).json({ message: "Invalid year or month" });
       }
       
-      const calendarData = await storage.getCalendarData(year, month);
+      const calendarData = await storage.getCalendarData(year, month, userId);
       res.json(calendarData);
     } catch (error) {
       res.status(500).json({ message: "Failed to fetch calendar data" });
     }
   });
 
-  // Get habit completions
-  app.get("/api/habits/:id/completions", async (req, res) => {
+  // Get habit completions - protected route
+  app.get("/api/habits/:id/completions", isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
       const { startDate, endDate } = req.query;
+      const userId = req.user.claims.sub;
       
       const completions = await storage.getHabitCompletions(
         id,
         startDate as string,
-        endDate as string
+        endDate as string,
+        userId
       );
       
       res.json(completions);
@@ -163,10 +188,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Get overall stats
-  app.get("/api/stats", async (_req, res) => {
+  // Get overall stats - protected route
+  app.get("/api/stats", isAuthenticated, async (req: any, res) => {
     try {
-      const habits = await storage.getHabitsWithStats();
+      const userId = req.user.claims.sub;
+      const habits = await storage.getHabitsWithStats(userId);
       const today = format(new Date(), 'yyyy-MM-dd');
       
       const completedToday = habits.filter(h => h.completedToday).length;
