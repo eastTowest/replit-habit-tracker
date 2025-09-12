@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -122,24 +122,26 @@ export default function Profile() {
   });
 
   // Set default values when user data loads
-  if (user && !profileForm.formState.isDirty) {
-    profileForm.reset({
-      firstName: user.firstName || "",
-      lastName: user.lastName || "",
-      phoneNumber: user.phoneNumber || "",
-      address: user.address || "",
-      city: user.city || "",
-      state: user.state || "",
-      zipCode: user.zipCode || "",
-      country: user.country || "",
-      dateOfBirth: user.dateOfBirth || "",
-    });
+  useEffect(() => {
+    if (user) {
+      profileForm.reset({
+        firstName: user.firstName || "",
+        lastName: user.lastName || "",
+        phoneNumber: user.phoneNumber || "",
+        address: user.address || "",
+        city: user.city || "",
+        state: user.state || "",
+        zipCode: user.zipCode || "",
+        country: user.country || "",
+        dateOfBirth: user.dateOfBirth || "",
+      });
 
-    mfaForm.reset({
-      mfaEnabled: user.mfaEnabled || false,
-      mfaMethod: user.mfaMethod || "email",
-    });
-  }
+      mfaForm.reset({
+        mfaEnabled: user.mfaEnabled || false,
+        mfaMethod: user.mfaMethod || "email",
+      });
+    }
+  }, [user, profileForm, mfaForm]);
 
   const onProfileSubmit = (data: ProfileFormData) => {
     // Remove empty strings to avoid validation errors
