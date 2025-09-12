@@ -130,7 +130,7 @@ export default function Dashboard() {
                     className="text-red-600 dark:text-red-400 cursor-pointer"
                     onClick={() => {
                       // Handle logout
-                      window.location.href = "/api/auth/logout";
+                      window.location.href = "/api/logout";
                     }}
                     data-testid="button-logout"
                   >
