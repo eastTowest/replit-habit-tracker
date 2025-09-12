@@ -34,10 +34,10 @@ export default function CodeVerification({
 
   // Send code mutation
   const sendCodeMutation = useMutation({
-    mutationFn: () => apiRequest("/api/mfa/send-code", {
-      method: "POST",
-      body: JSON.stringify({ type, purpose }),
-    }),
+    mutationFn: async () => {
+      const response = await apiRequest("POST", "/api/mfa/send-code", { type, purpose });
+      return response.json();
+    },
     onSuccess: (data) => {
       if (data.success) {
         toast({
@@ -66,10 +66,10 @@ export default function CodeVerification({
 
   // Verify code mutation
   const verifyCodeMutation = useMutation({
-    mutationFn: (verificationCode: string) => apiRequest("/api/mfa/verify-code", {
-      method: "POST",
-      body: JSON.stringify({ code: verificationCode, type, purpose }),
-    }),
+    mutationFn: async (verificationCode: string) => {
+      const response = await apiRequest("POST", "/api/mfa/verify-code", { code: verificationCode, type, purpose });
+      return response.json();
+    },
     onSuccess: (data) => {
       if (data.valid) {
         toast({
@@ -99,8 +99,9 @@ export default function CodeVerification({
   // Check remaining attempts
   const checkRemainingAttempts = async () => {
     try {
-      const response = await apiRequest(`/api/mfa/remaining-attempts/${type}/${purpose}`);
-      setRemainingAttempts(response.remainingAttempts);
+      const response = await apiRequest("GET", `/api/mfa/remaining-attempts/${type}/${purpose}`);
+      const data = await response.json();
+      setRemainingAttempts(data.remainingAttempts);
     } catch (error) {
       console.error("Failed to check remaining attempts:", error);
     }
