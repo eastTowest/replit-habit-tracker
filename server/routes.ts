@@ -1,9 +1,16 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { insertHabitSchema, insertHabitCompletionSchema } from "@shared/schema";
+import { 
+  insertHabitSchema, 
+  insertHabitCompletionSchema,
+  updateUserProfileSchema,
+  sendCodeSchema,
+  verifyCodeSchema
+} from "@shared/schema";
 import { format, startOfWeek, endOfWeek } from "date-fns";
 import { setupAuth, isAuthenticated } from "./replitAuth";
+import { mfaService } from "./mfaService";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Auth middleware - referenced from javascript_log_in_with_replit blueprint
@@ -18,6 +25,160 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error fetching user:", error);
       res.status(500).json({ message: "Failed to fetch user" });
+    }
+  });
+
+  // User Profile routes - protected
+  app.get('/api/profile', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const user = await storage.getUser(userId);
+      
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      res.json(user);
+    } catch (error) {
+      console.error("Error fetching profile:", error);
+      res.status(500).json({ message: "Failed to fetch profile" });
+    }
+  });
+
+  app.put('/api/profile', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const validatedData = updateUserProfileSchema.parse(req.body);
+      
+      const updatedUser = await storage.updateUserProfile(userId, validatedData);
+      
+      if (!updatedUser) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      res.json(updatedUser);
+    } catch (error) {
+      console.error("Error updating profile:", error);
+      res.status(400).json({ message: "Invalid profile data", error: error });
+    }
+  });
+
+  // MFA routes - protected
+  app.post('/api/mfa/setup', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const { mfaEnabled, mfaMethod } = req.body;
+      
+      // Validate the MFA method
+      if (mfaEnabled && !["email", "sms", "both"].includes(mfaMethod)) {
+        return res.status(400).json({ message: "Invalid MFA method" });
+      }
+      
+      const user = await storage.getUser(userId);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      // For SMS or both, user must have a phone number
+      if (mfaEnabled && (mfaMethod === "sms" || mfaMethod === "both") && !user.phoneNumber) {
+        return res.status(400).json({ 
+          message: "Phone number is required for SMS-based MFA",
+          requiresPhoneNumber: true 
+        });
+      }
+      
+      // Update MFA settings
+      const updatedUser = await storage.updateUserProfile(userId, {
+        mfaEnabled,
+        mfaMethod: mfaEnabled ? mfaMethod : "email",
+      });
+      
+      res.json({ 
+        success: true, 
+        message: mfaEnabled ? "MFA enabled successfully" : "MFA disabled successfully",
+        user: updatedUser 
+      });
+    } catch (error) {
+      console.error("Error setting up MFA:", error);
+      res.status(500).json({ message: "Failed to setup MFA" });
+    }
+  });
+
+  app.post('/api/mfa/send-code', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const validatedData = sendCodeSchema.parse(req.body);
+      
+      const user = await storage.getUser(userId);
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      
+      let result;
+      
+      if (validatedData.type === "email") {
+        if (!user.email) {
+          return res.status(400).json({ message: "Email address not found" });
+        }
+        result = await mfaService.sendEmailCode(userId, user.email, validatedData.purpose);
+      } else if (validatedData.type === "sms") {
+        if (!user.phoneNumber) {
+          return res.status(400).json({ message: "Phone number not found. Please update your profile." });
+        }
+        result = await mfaService.sendSMSCode(userId, user.phoneNumber, validatedData.purpose);
+      } else {
+        return res.status(400).json({ message: "Invalid verification type" });
+      }
+      
+      res.json(result);
+    } catch (error) {
+      console.error("Error sending verification code:", error);
+      res.status(500).json({ message: "Failed to send verification code" });
+    }
+  });
+
+  app.post('/api/mfa/verify-code', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const validatedData = verifyCodeSchema.parse(req.body);
+      
+      const result = await mfaService.verifyCode(
+        userId, 
+        validatedData.code, 
+        validatedData.type, 
+        validatedData.purpose
+      );
+      
+      res.json(result);
+    } catch (error) {
+      console.error("Error verifying code:", error);
+      res.status(500).json({ message: "Failed to verify code" });
+    }
+  });
+
+  app.get('/api/mfa/remaining-attempts/:type/:purpose', isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.user.claims.sub;
+      const { type, purpose } = req.params;
+      
+      if (!["email", "sms"].includes(type)) {
+        return res.status(400).json({ message: "Invalid type" });
+      }
+      
+      if (!["mfa_setup", "login_verification", "profile_update"].includes(purpose)) {
+        return res.status(400).json({ message: "Invalid purpose" });
+      }
+      
+      const remainingAttempts = await mfaService.getRemainingAttempts(
+        userId, 
+        type as "email" | "sms", 
+        purpose as "mfa_setup" | "login_verification" | "profile_update"
+      );
+      
+      res.json({ remainingAttempts });
+    } catch (error) {
+      console.error("Error checking remaining attempts:", error);
+      res.status(500).json({ message: "Failed to check remaining attempts" });
     }
   });
   // Get all habits with stats - protected route

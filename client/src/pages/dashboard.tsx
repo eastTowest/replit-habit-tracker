@@ -1,13 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
-import { Plus, TrendingUp, Calendar, Award } from "lucide-react";
+import { Plus, TrendingUp, Calendar, Award, User, Settings, Shield, LogOut } from "lucide-react";
 import { useState } from "react";
+import { Link } from "wouter";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import HabitCard from "@/components/habit-card";
 import CalendarView from "@/components/calendar-view";
 import NewHabitModal from "@/components/new-habit-modal";
 import { getMotivationalMessage } from "@/lib/motivational-messages";
-import type { HabitWithStats } from "@shared/schema";
+import type { HabitWithStats, User as UserType } from "@shared/schema";
 
 interface Stats {
   completedToday: number;
@@ -26,6 +29,10 @@ export default function Dashboard() {
 
   const { data: stats } = useQuery<Stats>({
     queryKey: ["/api/stats"],
+  });
+
+  const { data: user } = useQuery<UserType>({
+    queryKey: ["/api/auth/user"],
   });
 
   const motivationalMessage = getMotivationalMessage(habits);
@@ -79,6 +86,59 @@ export default function Dashboard() {
                 <Plus className="h-4 w-4 mr-2" />
                 New Habit
               </Button>
+
+              {/* User Menu */}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="sm" className="relative h-8 w-8 rounded-full" data-testid="button-user-menu">
+                    <Avatar className="h-8 w-8">
+                      <AvatarImage src={user?.profileImageUrl} alt={user?.firstName || "User"} />
+                      <AvatarFallback>
+                        {user?.firstName?.charAt(0)?.toUpperCase() || user?.email?.charAt(0)?.toUpperCase() || "U"}
+                      </AvatarFallback>
+                    </Avatar>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent className="w-56" align="end" forceMount>
+                  <DropdownMenuLabel className="font-normal">
+                    <div className="flex flex-col space-y-1">
+                      <p className="text-sm font-medium leading-none">
+                        {user?.firstName && user?.lastName 
+                          ? `${user.firstName} ${user.lastName}` 
+                          : user?.firstName || "User"}
+                      </p>
+                      <p className="text-xs leading-none text-muted-foreground">
+                        {user?.email}
+                      </p>
+                      {user?.mfaEnabled && (
+                        <div className="flex items-center space-x-1 text-xs text-green-600 dark:text-green-400">
+                          <Shield className="h-3 w-3" />
+                          <span>MFA Enabled</span>
+                        </div>
+                      )}
+                    </div>
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem asChild>
+                    <Link href="/profile" className="flex items-center space-x-2 w-full" data-testid="link-profile">
+                      <User className="h-4 w-4" />
+                      <span>Profile & Security</span>
+                    </Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    className="text-red-600 dark:text-red-400 cursor-pointer"
+                    onClick={() => {
+                      // Handle logout
+                      window.location.href = "/api/auth/logout";
+                    }}
+                    data-testid="button-logout"
+                  >
+                    <LogOut className="h-4 w-4 mr-2" />
+                    <span>Log out</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           </div>
         </div>

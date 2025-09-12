@@ -6,9 +6,13 @@ import {
   type HabitWithStats,
   type User,
   type UpsertUser,
+  type UpdateUserProfile,
+  type VerificationCode,
+  type InsertVerificationCode,
   habits,
   habitCompletions,
-  users
+  users,
+  verificationCodes
 } from "@shared/schema";
 import { db } from "./db";
 import { eq, and, desc, gte, lte } from "drizzle-orm";
@@ -18,6 +22,13 @@ export interface IStorage {
   // User operations - referenced from javascript_log_in_with_replit blueprint
   getUser(id: string): Promise<User | undefined>;
   upsertUser(user: UpsertUser): Promise<User>;
+  updateUserProfile(id: string, profileData: UpdateUserProfile): Promise<User | undefined>;
+  
+  // MFA operations
+  createVerificationCode(codeData: InsertVerificationCode): Promise<VerificationCode>;
+  getVerificationCode(userId: string, type: "email" | "sms", purpose: "mfa_setup" | "login_verification" | "profile_update"): Promise<VerificationCode | undefined>;
+  updateVerificationCode(id: string, updates: Partial<VerificationCode>): Promise<VerificationCode | undefined>;
+  deleteExpiredVerificationCodes(): Promise<number>;
   
   // Habits
   createHabit(habit: InsertHabit, userId: string): Promise<Habit>;
@@ -61,6 +72,65 @@ export class DatabaseStorage implements IStorage {
       })
       .returning();
     return user;
+  }
+
+  async updateUserProfile(id: string, profileData: UpdateUserProfile): Promise<User | undefined> {
+    const [user] = await db
+      .update(users)
+      .set({
+        ...profileData,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, id))
+      .returning();
+    return user;
+  }
+
+  // MFA operations
+  async createVerificationCode(codeData: InsertVerificationCode): Promise<VerificationCode> {
+    const [code] = await db
+      .insert(verificationCodes)
+      .values(codeData)
+      .returning();
+    return code;
+  }
+
+  async getVerificationCode(
+    userId: string, 
+    type: "email" | "sms", 
+    purpose: "mfa_setup" | "login_verification" | "profile_update"
+  ): Promise<VerificationCode | undefined> {
+    const [code] = await db
+      .select()
+      .from(verificationCodes)
+      .where(
+        and(
+          eq(verificationCodes.userId, userId),
+          eq(verificationCodes.type, type),
+          eq(verificationCodes.purpose, purpose),
+          eq(verificationCodes.used, false),
+          gte(verificationCodes.expiresAt, new Date())
+        )
+      )
+      .orderBy(desc(verificationCodes.createdAt))
+      .limit(1);
+    return code;
+  }
+
+  async updateVerificationCode(id: string, updates: Partial<VerificationCode>): Promise<VerificationCode | undefined> {
+    const [code] = await db
+      .update(verificationCodes)
+      .set(updates)
+      .where(eq(verificationCodes.id, id))
+      .returning();
+    return code;
+  }
+
+  async deleteExpiredVerificationCodes(): Promise<number> {
+    const result = await db
+      .delete(verificationCodes)
+      .where(lte(verificationCodes.expiresAt, new Date()));
+    return result.rowCount || 0;
   }
 
   // Helper function to check if a date is scheduled for a habit
