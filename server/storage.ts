@@ -1,6 +1,6 @@
 import { type Habit, type InsertHabit, type HabitCompletion, type InsertHabitCompletion, type HabitWithStats } from "@shared/schema";
 import { randomUUID } from "crypto";
-import { format, isToday, startOfWeek, endOfWeek, differenceInDays, parseISO } from "date-fns";
+import { format, isToday, startOfWeek, endOfWeek, differenceInDays, parseISO, getDay, eachDayOfInterval } from "date-fns";
 
 export interface IStorage {
   // Habits
@@ -29,12 +29,66 @@ export class MemStorage implements IStorage {
     this.habitCompletions = new Map();
   }
 
+  // Helper function to check if a date is scheduled for a habit
+  public isScheduledDate(habit: Habit, date: Date): boolean {
+    const dayOfWeek = getDay(date); // 0 = Sunday, 1 = Monday, etc.
+    const dayNames = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+    const currentDayName = dayNames[dayOfWeek];
+
+    switch (habit.frequency) {
+      case "daily":
+        return true;
+      case "weekly":
+        // Weekly habits can be completed on any day of the week
+        return true;
+      case "custom":
+        return habit.frequencyDays?.includes(currentDayName) ?? false;
+      default:
+        return true;
+    }
+  }
+
+  // Helper function to check if a weekly habit has been completed this week
+  public hasWeeklyCompletion(habitId: string, targetDate: Date): { hasCompletion: boolean; existingCompletion?: HabitCompletion } {
+    const weekStart = startOfWeek(targetDate);
+    const weekEnd = endOfWeek(targetDate);
+    
+    const weekStartStr = format(weekStart, 'yyyy-MM-dd');
+    const weekEndStr = format(weekEnd, 'yyyy-MM-dd');
+    
+    const weeklyCompletion = Array.from(this.habitCompletions.values())
+      .find(c => c.habitId === habitId && c.date >= weekStartStr && c.date <= weekEndStr);
+    
+    return {
+      hasCompletion: !!weeklyCompletion,
+      existingCompletion: weeklyCompletion
+    };
+  }
+
+  // Helper function to count scheduled days in a week
+  private scheduledDaysInWeek(habit: Habit, weekStart: Date, weekEnd: Date): number {
+    const daysInWeek = eachDayOfInterval({ start: weekStart, end: weekEnd });
+    
+    switch (habit.frequency) {
+      case "daily":
+        return 7;
+      case "weekly":
+        return 7; // Weekly habits can be completed any day
+      case "custom":
+        return daysInWeek.filter(date => this.isScheduledDate(habit, date)).length;
+      default:
+        return 7;
+    }
+  }
+
   async createHabit(insertHabit: InsertHabit): Promise<Habit> {
     const id = randomUUID();
     const habit: Habit = {
       ...insertHabit,
       id,
       createdAt: new Date(),
+      description: insertHabit.description ?? null,
+      frequencyDays: insertHabit.frequencyDays ?? null,
     };
     this.habits.set(id, habit);
     return habit;
@@ -105,38 +159,93 @@ export class MemStorage implements IStorage {
   }
 
   private calculateStreak(habitId: string): number {
+    const habit = this.habits.get(habitId);
+    if (!habit) return 0;
+
     const completions = Array.from(this.habitCompletions.values())
       .filter(c => c.habitId === habitId)
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
     if (completions.length === 0) return 0;
 
-    let streak = 0;
-    let currentDate = new Date();
-    
-    // Check if completed today, if not start from yesterday
-    const todayStr = format(currentDate, 'yyyy-MM-dd');
-    if (completions[0].date !== todayStr) {
-      currentDate.setDate(currentDate.getDate() - 1);
-    }
-
-    // Count consecutive days
-    while (currentDate >= new Date('2020-01-01')) {
-      const dateStr = format(currentDate, 'yyyy-MM-dd');
-      const hasCompletion = completions.some(c => c.date === dateStr);
+    // Handle weekly habits differently - count consecutive weeks
+    if (habit.frequency === "weekly") {
+      let streak = 0;
+      let currentWeekStart = startOfWeek(new Date());
       
-      if (hasCompletion) {
-        streak++;
-        currentDate.setDate(currentDate.getDate() - 1);
-      } else {
-        break;
+      // Check if current week has a completion
+      const currentWeekCompletion = this.hasWeeklyCompletion(habitId, new Date());
+      if (!currentWeekCompletion.hasCompletion) {
+        return 0; // No completion this week breaks the streak
       }
-    }
+      
+      // Count consecutive weeks with completions
+      while (currentWeekStart >= new Date('2020-01-01')) {
+        const weekCompletion = this.hasWeeklyCompletion(habitId, currentWeekStart);
+        
+        if (weekCompletion.hasCompletion) {
+          streak++;
+        } else {
+          break; // Break streak on first missing week
+        }
+        
+        // Move to previous week
+        currentWeekStart = new Date(currentWeekStart);
+        currentWeekStart.setDate(currentWeekStart.getDate() - 7);
+      }
+      
+      return streak;
+    } else {
+      // Handle daily and custom habits as before
+      let streak = 0;
+      let currentDate = new Date();
+      
+      // Check if completed today, if not and today is scheduled, return 0
+      // Otherwise start from the most recent scheduled day
+      const todayStr = format(currentDate, 'yyyy-MM-dd');
+      const isTodayScheduled = this.isScheduledDate(habit, currentDate);
+      const hasCompletionToday = completions.some(c => c.date === todayStr);
+      
+      if (isTodayScheduled && !hasCompletionToday) {
+        return 0; // Break streak if today is scheduled but not completed
+      }
+      
+      // If today is not scheduled, start from most recent scheduled day
+      if (!isTodayScheduled) {
+        // Find the most recent scheduled day
+        while (currentDate >= new Date('2020-01-01')) {
+          if (this.isScheduledDate(habit, currentDate)) {
+            break;
+          }
+          currentDate.setDate(currentDate.getDate() - 1);
+        }
+      }
 
-    return streak;
+      // Count consecutive scheduled days with completions
+      while (currentDate >= new Date('2020-01-01')) {
+        // Only check if this date is scheduled for this habit
+        if (this.isScheduledDate(habit, currentDate)) {
+          const dateStr = format(currentDate, 'yyyy-MM-dd');
+          const hasCompletion = completions.some(c => c.date === dateStr);
+          
+          if (hasCompletion) {
+            streak++;
+          } else {
+            break; // Break streak on first missing scheduled day
+          }
+        }
+        
+        currentDate.setDate(currentDate.getDate() - 1);
+      }
+
+      return streak;
+    }
   }
 
   private calculateWeeklyProgress(habitId: string): number {
+    const habit = this.habits.get(habitId);
+    if (!habit) return 0;
+
     const weekStart = startOfWeek(new Date());
     const weekEnd = endOfWeek(new Date());
     
@@ -147,8 +256,19 @@ export class MemStorage implements IStorage {
         return date >= weekStart && date <= weekEnd;
       });
 
-    const daysInWeek = 7;
-    return Math.round((weekCompletions.length / daysInWeek) * 100);
+    // Handle weekly habits differently - max 1 completion per week
+    if (habit.frequency === "weekly") {
+      // For weekly habits: min(1, completions this week) / 1
+      const progress = Math.min(1, weekCompletions.length);
+      return Math.round(progress * 100);
+    } else {
+      // Get the number of scheduled days for this week
+      const scheduledDaysThisWeek = this.scheduledDaysInWeek(habit, weekStart, weekEnd);
+      
+      if (scheduledDaysThisWeek === 0) return 0;
+      
+      return Math.round((weekCompletions.length / scheduledDaysThisWeek) * 100);
+    }
   }
 
   async getHabitsWithStats(): Promise<HabitWithStats[]> {

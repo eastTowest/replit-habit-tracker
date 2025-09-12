@@ -2,7 +2,7 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { insertHabitSchema, insertHabitCompletionSchema } from "@shared/schema";
-import { format } from "date-fns";
+import { format, startOfWeek, endOfWeek } from "date-fns";
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // Get all habits with stats
@@ -65,21 +65,63 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const today = format(new Date(), 'yyyy-MM-dd');
       
-      // Check if already completed today
-      const existingCompletion = await storage.getHabitCompletions(id, today, today);
+      // Get the habit to check if today is scheduled
+      const habit = await storage.getHabit(id);
+      if (!habit) {
+        return res.status(404).json({ message: "Habit not found" });
+      }
       
-      if (existingCompletion.length > 0) {
-        // Remove completion
-        await storage.deleteHabitCompletion(id, today);
-        res.json({ completed: false, date: today });
-      } else {
-        // Add completion
-        const completion = await storage.createHabitCompletion({
-          habitId: id,
-          completedAt: new Date(),
-          date: today,
+      // Check if today is scheduled for this habit
+      const todayDate = new Date();
+      const isScheduled = storage.isScheduledDate(habit, todayDate);
+      
+      if (!isScheduled) {
+        return res.status(400).json({ 
+          message: "Cannot complete habit on unscheduled day",
+          scheduled: false,
+          date: today 
         });
-        res.json({ completed: true, date: today, completion });
+      }
+      
+      // Handle weekly habits differently - check for any completion this week
+      if (habit.frequency === "weekly") {
+        const weeklyCompletion = storage.hasWeeklyCompletion(id, todayDate);
+        
+        if (weeklyCompletion.hasCompletion) {
+          // Remove existing completion from this week
+          await storage.deleteHabitCompletion(id, weeklyCompletion.existingCompletion!.date);
+          res.json({ 
+            completed: false, 
+            date: today, 
+            scheduled: true, 
+            removedDate: weeklyCompletion.existingCompletion!.date 
+          });
+        } else {
+          // Add new completion for today
+          const completion = await storage.createHabitCompletion({
+            habitId: id,
+            completedAt: new Date(),
+            date: today,
+          });
+          res.json({ completed: true, date: today, completion, scheduled: true });
+        }
+      } else {
+        // Handle daily and custom habits as before
+        const existingCompletion = await storage.getHabitCompletions(id, today, today);
+        
+        if (existingCompletion.length > 0) {
+          // Remove completion
+          await storage.deleteHabitCompletion(id, today);
+          res.json({ completed: false, date: today, scheduled: true });
+        } else {
+          // Add completion
+          const completion = await storage.createHabitCompletion({
+            habitId: id,
+            completedAt: new Date(),
+            date: today,
+          });
+          res.json({ completed: true, date: today, completion, scheduled: true });
+        }
       }
     } catch (error) {
       res.status(500).json({ message: "Failed to toggle habit completion" });

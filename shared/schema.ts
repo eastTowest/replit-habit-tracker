@@ -7,7 +7,8 @@ export const habits = pgTable("habits", {
   id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
   name: text("name").notNull(),
   description: text("description"),
-  frequency: varchar("frequency", { enum: ["daily", "weekly", "weekdays"] }).notNull().default("daily"),
+  frequency: varchar("frequency", { enum: ["daily", "weekly", "custom"] }).notNull().default("daily"),
+  frequencyDays: text("frequency_days").array(), // For custom frequency: ["monday", "tuesday", etc.]
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -21,6 +22,16 @@ export const habitCompletions = pgTable("habit_completions", {
 export const insertHabitSchema = createInsertSchema(habits).omit({
   id: true,
   createdAt: true,
+}).extend({
+  frequencyDays: z.array(z.enum(["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"])).optional(),
+}).refine((data) => {
+  if (data.frequency === "custom") {
+    return data.frequencyDays && data.frequencyDays.length > 0;
+  }
+  return true;
+}, {
+  message: "frequencyDays is required and cannot be empty when frequency is 'custom'",
+  path: ["frequencyDays"]
 });
 
 export const insertHabitCompletionSchema = createInsertSchema(habitCompletions).omit({
