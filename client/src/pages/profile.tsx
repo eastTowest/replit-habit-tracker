@@ -79,10 +79,10 @@ export default function Profile() {
 
   // Update profile mutation
   const updateProfileMutation = useMutation({
-    mutationFn: (data: UpdateUserProfile) => apiRequest("/api/profile", {
-      method: "PUT",
-      body: JSON.stringify(data),
-    }),
+    mutationFn: async (data: UpdateUserProfile) => {
+      const response = await apiRequest("PUT", "/api/profile", data);
+      return response.json();
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/profile"] });
       toast({
@@ -101,10 +101,10 @@ export default function Profile() {
 
   // MFA setup mutation
   const mfaSetupMutation = useMutation({
-    mutationFn: (data: MFAFormData) => apiRequest("/api/mfa/setup", {
-      method: "POST",
-      body: JSON.stringify(data),
-    }),
+    mutationFn: async (data: MFAFormData) => {
+      const response = await apiRequest("POST", "/api/mfa/setup", data);
+      return response.json();
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/profile"] });
       toast({
