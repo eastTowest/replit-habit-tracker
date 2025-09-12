@@ -1,36 +1,70 @@
-import { type Habit, type InsertHabit, type HabitCompletion, type InsertHabitCompletion, type HabitWithStats } from "@shared/schema";
-import { randomUUID } from "crypto";
-import { format, isToday, startOfWeek, endOfWeek, differenceInDays, parseISO, getDay, eachDayOfInterval } from "date-fns";
+import { 
+  type Habit, 
+  type InsertHabit, 
+  type HabitCompletion, 
+  type InsertHabitCompletion, 
+  type HabitWithStats,
+  type User,
+  type UpsertUser,
+  habits,
+  habitCompletions,
+  users
+} from "@shared/schema";
+import { db } from "./db";
+import { eq, and, desc, gte, lte } from "drizzle-orm";
+import { format, startOfWeek, endOfWeek, getDay, eachDayOfInterval } from "date-fns";
 
 export interface IStorage {
+  // User operations - referenced from javascript_log_in_with_replit blueprint
+  getUser(id: string): Promise<User | undefined>;
+  upsertUser(user: UpsertUser): Promise<User>;
+  
   // Habits
-  createHabit(habit: InsertHabit): Promise<Habit>;
-  getHabits(): Promise<Habit[]>;
-  getHabit(id: string): Promise<Habit | undefined>;
-  updateHabit(id: string, habit: Partial<InsertHabit>): Promise<Habit | undefined>;
-  deleteHabit(id: string): Promise<boolean>;
+  createHabit(habit: InsertHabit, userId: string): Promise<Habit>;
+  getHabits(userId: string): Promise<Habit[]>;
+  getHabit(id: string, userId: string): Promise<Habit | undefined>;
+  updateHabit(id: string, habit: Partial<InsertHabit>, userId: string): Promise<Habit | undefined>;
+  deleteHabit(id: string, userId: string): Promise<boolean>;
   
   // Habit Completions
   createHabitCompletion(completion: InsertHabitCompletion): Promise<HabitCompletion>;
-  getHabitCompletions(habitId?: string, startDate?: string, endDate?: string): Promise<HabitCompletion[]>;
-  deleteHabitCompletion(habitId: string, date: string): Promise<boolean>;
+  getHabitCompletions(habitId?: string, startDate?: string, endDate?: string, userId?: string): Promise<HabitCompletion[]>;
+  deleteHabitCompletion(habitId: string, date: string, userId: string): Promise<boolean>;
   
   // Stats and Analytics
-  getHabitsWithStats(): Promise<HabitWithStats[]>;
-  getCalendarData(year: number, month: number): Promise<{ date: string; completionCount: number; totalHabits: number }[]>;
+  getHabitsWithStats(userId: string): Promise<HabitWithStats[]>;
+  getCalendarData(year: number, month: number, userId: string): Promise<{ date: string; completionCount: number; totalHabits: number }[]>;
+  
+  // Helper methods that need to be accessible
+  isScheduledDate(habit: Habit, date: Date): boolean;
+  hasWeeklyCompletion(habitId: string, targetDate: Date, userId: string): Promise<{ hasCompletion: boolean; existingCompletion?: HabitCompletion }>;
 }
 
-export class MemStorage implements IStorage {
-  private habits: Map<string, Habit>;
-  private habitCompletions: Map<string, HabitCompletion>;
+// Referenced from javascript_database blueprint
+export class DatabaseStorage implements IStorage {
+  // User operations - referenced from javascript_log_in_with_replit blueprint
+  async getUser(id: string): Promise<User | undefined> {
+    const [user] = await db.select().from(users).where(eq(users.id, id));
+    return user;
+  }
 
-  constructor() {
-    this.habits = new Map();
-    this.habitCompletions = new Map();
+  async upsertUser(userData: UpsertUser): Promise<User> {
+    const [user] = await db
+      .insert(users)
+      .values(userData)
+      .onConflictDoUpdate({
+        target: users.id,
+        set: {
+          ...userData,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+    return user;
   }
 
   // Helper function to check if a date is scheduled for a habit
-  public isScheduledDate(habit: Habit, date: Date): boolean {
+  isScheduledDate(habit: Habit, date: Date): boolean {
     const dayOfWeek = getDay(date); // 0 = Sunday, 1 = Monday, etc.
     const dayNames = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
     const currentDayName = dayNames[dayOfWeek];
@@ -49,15 +83,25 @@ export class MemStorage implements IStorage {
   }
 
   // Helper function to check if a weekly habit has been completed this week
-  public hasWeeklyCompletion(habitId: string, targetDate: Date): { hasCompletion: boolean; existingCompletion?: HabitCompletion } {
+  async hasWeeklyCompletion(habitId: string, targetDate: Date, userId: string): Promise<{ hasCompletion: boolean; existingCompletion?: HabitCompletion }> {
     const weekStart = startOfWeek(targetDate);
     const weekEnd = endOfWeek(targetDate);
     
     const weekStartStr = format(weekStart, 'yyyy-MM-dd');
     const weekEndStr = format(weekEnd, 'yyyy-MM-dd');
     
-    const weeklyCompletion = Array.from(this.habitCompletions.values())
-      .find(c => c.habitId === habitId && c.date >= weekStartStr && c.date <= weekEndStr);
+    const [weeklyCompletion] = await db
+      .select()
+      .from(habitCompletions)
+      .where(
+        and(
+          eq(habitCompletions.habitId, habitId),
+          eq(habitCompletions.userId, userId),
+          gte(habitCompletions.date, weekStartStr),
+          lte(habitCompletions.date, weekEndStr)
+        )
+      )
+      .limit(1);
     
     return {
       hasCompletion: !!weeklyCompletion,
@@ -81,91 +125,98 @@ export class MemStorage implements IStorage {
     }
   }
 
-  async createHabit(insertHabit: InsertHabit): Promise<Habit> {
-    const id = randomUUID();
-    const habit: Habit = {
-      ...insertHabit,
-      id,
-      createdAt: new Date(),
-      description: insertHabit.description ?? null,
-      frequencyDays: insertHabit.frequencyDays ?? null,
-    };
-    this.habits.set(id, habit);
+  async createHabit(insertHabit: InsertHabit, userId: string): Promise<Habit> {
+    const [habit] = await db
+      .insert(habits)
+      .values({
+        ...insertHabit,
+        userId, // Link habit to user
+      })
+      .returning();
     return habit;
   }
 
-  async getHabits(): Promise<Habit[]> {
-    return Array.from(this.habits.values());
+  async getHabits(userId: string): Promise<Habit[]> {
+    return await db
+      .select()
+      .from(habits)
+      .where(eq(habits.userId, userId))
+      .orderBy(desc(habits.createdAt));
   }
 
-  async getHabit(id: string): Promise<Habit | undefined> {
-    return this.habits.get(id);
+  async getHabit(id: string, userId: string): Promise<Habit | undefined> {
+    const [habit] = await db
+      .select()
+      .from(habits)
+      .where(and(eq(habits.id, id), eq(habits.userId, userId)));
+    return habit;
   }
 
-  async updateHabit(id: string, updateData: Partial<InsertHabit>): Promise<Habit | undefined> {
-    const habit = this.habits.get(id);
-    if (!habit) return undefined;
-
-    const updatedHabit: Habit = { ...habit, ...updateData };
-    this.habits.set(id, updatedHabit);
-    return updatedHabit;
+  async updateHabit(id: string, updateData: Partial<InsertHabit>, userId: string): Promise<Habit | undefined> {
+    const [habit] = await db
+      .update(habits)
+      .set(updateData)
+      .where(and(eq(habits.id, id), eq(habits.userId, userId)))
+      .returning();
+    return habit;
   }
 
-  async deleteHabit(id: string): Promise<boolean> {
-    const deleted = this.habits.delete(id);
-    // Also delete all completions for this habit
-    Array.from(this.habitCompletions.entries())
-      .filter(([_, completion]) => completion.habitId === id)
-      .forEach(([completionId]) => this.habitCompletions.delete(completionId));
-    return deleted;
+  async deleteHabit(id: string, userId: string): Promise<boolean> {
+    // Delete all completions for this habit first
+    await db
+      .delete(habitCompletions)
+      .where(and(eq(habitCompletions.habitId, id), eq(habitCompletions.userId, userId)));
+
+    const result = await db
+      .delete(habits)
+      .where(and(eq(habits.id, id), eq(habits.userId, userId)));
+    
+    return (result.rowCount ?? 0) > 0;
   }
 
   async createHabitCompletion(insertCompletion: InsertHabitCompletion): Promise<HabitCompletion> {
-    const id = randomUUID();
-    const completion: HabitCompletion = {
-      ...insertCompletion,
-      id,
-    };
-    this.habitCompletions.set(id, completion);
+    const [completion] = await db
+      .insert(habitCompletions)
+      .values(insertCompletion)
+      .returning();
     return completion;
   }
 
-  async getHabitCompletions(habitId?: string, startDate?: string, endDate?: string): Promise<HabitCompletion[]> {
-    let completions = Array.from(this.habitCompletions.values());
+  async getHabitCompletions(habitId?: string, startDate?: string, endDate?: string, userId?: string): Promise<HabitCompletion[]> {
+    const conditions = [];
+    if (habitId) conditions.push(eq(habitCompletions.habitId, habitId));
+    if (userId) conditions.push(eq(habitCompletions.userId, userId));
+    if (startDate) conditions.push(gte(habitCompletions.date, startDate));
+    if (endDate) conditions.push(lte(habitCompletions.date, endDate));
 
-    if (habitId) {
-      completions = completions.filter(c => c.habitId === habitId);
-    }
-
-    if (startDate) {
-      completions = completions.filter(c => c.date >= startDate);
-    }
-
-    if (endDate) {
-      completions = completions.filter(c => c.date <= endDate);
-    }
-
-    return completions.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }
-
-  async deleteHabitCompletion(habitId: string, date: string): Promise<boolean> {
-    const completionToDelete = Array.from(this.habitCompletions.entries())
-      .find(([_, completion]) => completion.habitId === habitId && completion.date === date);
+    let query = db.select().from(habitCompletions);
     
-    if (completionToDelete) {
-      return this.habitCompletions.delete(completionToDelete[0]);
+    if (conditions.length > 0) {
+      query = query.where(and(...conditions));
     }
-    return false;
+
+    return await query.orderBy(desc(habitCompletions.date));
   }
 
-  private calculateStreak(habitId: string): number {
-    const habit = this.habits.get(habitId);
+  async deleteHabitCompletion(habitId: string, date: string, userId: string): Promise<boolean> {
+    const result = await db
+      .delete(habitCompletions)
+      .where(
+        and(
+          eq(habitCompletions.habitId, habitId),
+          eq(habitCompletions.date, date),
+          eq(habitCompletions.userId, userId)
+        )
+      );
+    
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  private async calculateStreak(habitId: string, userId: string): Promise<number> {
+    const habit = await this.getHabit(habitId, userId);
     if (!habit) return 0;
 
-    const completions = Array.from(this.habitCompletions.values())
-      .filter(c => c.habitId === habitId)
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
+    const completions = await this.getHabitCompletions(habitId, undefined, undefined, userId);
     if (completions.length === 0) return 0;
 
     // Handle weekly habits differently - count consecutive weeks
@@ -174,14 +225,14 @@ export class MemStorage implements IStorage {
       let currentWeekStart = startOfWeek(new Date());
       
       // Check if current week has a completion
-      const currentWeekCompletion = this.hasWeeklyCompletion(habitId, new Date());
+      const currentWeekCompletion = await this.hasWeeklyCompletion(habitId, new Date(), userId);
       if (!currentWeekCompletion.hasCompletion) {
         return 0; // No completion this week breaks the streak
       }
       
       // Count consecutive weeks with completions
       while (currentWeekStart >= new Date('2020-01-01')) {
-        const weekCompletion = this.hasWeeklyCompletion(habitId, currentWeekStart);
+        const weekCompletion = await this.hasWeeklyCompletion(habitId, currentWeekStart, userId);
         
         if (weekCompletion.hasCompletion) {
           streak++;
@@ -242,19 +293,19 @@ export class MemStorage implements IStorage {
     }
   }
 
-  private calculateWeeklyProgress(habitId: string): number {
-    const habit = this.habits.get(habitId);
+  private async calculateWeeklyProgress(habitId: string, userId: string): Promise<number> {
+    const habit = await this.getHabit(habitId, userId);
     if (!habit) return 0;
 
     const weekStart = startOfWeek(new Date());
     const weekEnd = endOfWeek(new Date());
     
-    const weekCompletions = Array.from(this.habitCompletions.values())
-      .filter(c => c.habitId === habitId)
-      .filter(c => {
-        const date = parseISO(c.date);
-        return date >= weekStart && date <= weekEnd;
-      });
+    const weekCompletions = await this.getHabitCompletions(
+      habitId, 
+      format(weekStart, 'yyyy-MM-dd'), 
+      format(weekEnd, 'yyyy-MM-dd'),
+      userId
+    );
 
     // Handle weekly habits differently - max 1 completion per week
     if (habit.frequency === "weekly") {
@@ -271,41 +322,38 @@ export class MemStorage implements IStorage {
     }
   }
 
-  async getHabitsWithStats(): Promise<HabitWithStats[]> {
-    const habits = await this.getHabits();
+  async getHabitsWithStats(userId: string): Promise<HabitWithStats[]> {
+    const userHabits = await this.getHabits(userId);
     const today = format(new Date(), 'yyyy-MM-dd');
 
-    return Promise.all(habits.map(async (habit) => {
-      const currentStreak = this.calculateStreak(habit.id);
-      const weeklyProgress = this.calculateWeeklyProgress(habit.id);
+    return Promise.all(userHabits.map(async (habit) => {
+      const currentStreak = await this.calculateStreak(habit.id, userId);
+      const weeklyProgress = await this.calculateWeeklyProgress(habit.id, userId);
       
-      const todayCompletion = Array.from(this.habitCompletions.values())
-        .find(c => c.habitId === habit.id && c.date === today);
-      
-      const totalCompletions = Array.from(this.habitCompletions.values())
-        .filter(c => c.habitId === habit.id).length;
+      const todayCompletions = await this.getHabitCompletions(habit.id, today, today, userId);
+      const totalCompletions = await this.getHabitCompletions(habit.id, undefined, undefined, userId);
 
       return {
         ...habit,
         currentStreak,
-        completedToday: !!todayCompletion,
+        completedToday: todayCompletions.length > 0,
         weeklyProgress,
-        totalCompletions,
+        totalCompletions: totalCompletions.length,
       };
     }));
   }
 
-  async getCalendarData(year: number, month: number): Promise<{ date: string; completionCount: number; totalHabits: number }[]> {
+  async getCalendarData(year: number, month: number, userId: string): Promise<{ date: string; completionCount: number; totalHabits: number }[]> {
     const startDate = new Date(year, month - 1, 1);
     const endDate = new Date(year, month, 0);
-    const totalHabits = this.habits.size;
+    const userHabits = await this.getHabits(userId);
+    const totalHabits = userHabits.length;
 
     const calendarData: { date: string; completionCount: number; totalHabits: number }[] = [];
 
     for (let date = new Date(startDate); date <= endDate; date.setDate(date.getDate() + 1)) {
       const dateStr = format(date, 'yyyy-MM-dd');
-      const dayCompletions = Array.from(this.habitCompletions.values())
-        .filter(c => c.date === dateStr);
+      const dayCompletions = await this.getHabitCompletions(undefined, dateStr, dateStr, userId);
 
       calendarData.push({
         date: dateStr,
@@ -318,4 +366,5 @@ export class MemStorage implements IStorage {
   }
 }
 
-export const storage = new MemStorage();
+// Referenced from javascript_database blueprint
+export const storage = new DatabaseStorage();
